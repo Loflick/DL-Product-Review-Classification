@@ -1,43 +1,74 @@
-# Deep Learning & Product Review Classifcation
-Deep Learning Approaches to Product Review Classification using MLP, CNN, LSTM, Transformers
+# Deep Learning Approaches to Product Review Classification
 
-- Dataset: https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023
-- Embeddings: https://huggingface.co/BAAI/bge-base-en-v1.5 (768 dimensions) and https://huggingface.co/nlptown/bert-base-multilingual-uncased-sentiment (5 sentiment scores), 773 dimensions per review
+Predicting overall Amazon product ratings (1.0–5.0 stars) from aggregated product reviews using four deep learning architectures: **MLP**, **1D CNN**, **Bi-LSTM**, and **Transformer**.
 
-## Setup
-Run every command from the **repo root**.
+- **Dataset:** [McAuley-Lab/Amazon-Reviews-2023](https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023) (all 34 product categories)
+- **Embeddings (773-d per review):** [BAAI/bge-base-en-v1.5](https://huggingface.co/BAAI/bge-base-en-v1.5) (768-d semantic vector) + [nlptown/bert-base-multilingual-uncased-sentiment](https://huggingface.co/nlptown/bert-base-multilingual-uncased-sentiment) (5-star sentiment probabilities)
 
-### 1. Download and split the data
-```
+## Installation & Dependencies
+
+Python 3.10+ and a CUDA- or ROCm-enabled GPU are recommended for embedding extraction and training.
+
+1. Create and activate a virtual environment:
+   ```bash
+   python -m venv venv
+   # venv\Scripts\activate         # Windows
+   ```
+
+2. Install PyTorch ([pytorch.org](https://pytorch.org/get-started/locally/)), then install the remaining dependencies:
+   ```bash
+   pip install numpy pandas scipy scikit-learn h5py requests tqdm \
+       keras tensorflow transformers sentence-transformers torch
+   ```
+
+3. For CNN (`trainCNN.py`), Keras 3 is configured to use the PyTorch backend (`KERAS_BACKEND=torch`):
+   ```bash
+   export KERAS_BACKEND=torch
+   ```
+
+---
+
+## Data Preparation
+
+Run every command from the **repository root**.
+
+### 1. Download and Split the Dataset
+```bash
 python preprocessing/downloadData.py
 ```
-`downloadData.py` picks items from 5 categories (Electronics, Books, Clothing_Shoes_and_Jewelry, Beauty_and_Personal_Care, Home_and_Kitchen) with at least 50 ratings, splits the items 80/10/10 into train / validation / test, and downloads up to 10 reviews per item.
+`downloadData.py` streams item metadata across all 34 Amazon Reviews 2023 categories, filters for items with at least 5 ratings (`min_ratings=5`), performs a stratified 80/10/10 train/validation/test split (`random_state=25269876`), and downloads up to `10` reviews per item (minimum `1` review, at least `3` words per review).
 
-### 2. Embed the reviews
-```
+### 2. Generate Review Embeddings
+```bash
 python preprocessing/updatedEmbed.py
 ```
-`updatedEmbed.py` embeds each review with BGE and the sentiment model.
+`updatedEmbed.py` encodes up to `10` reviews per product (concatenating review title and body) using `BAAI/bge-base-en-v1.5` (768-d, L2-normalized) and `nlptown/bert-base-multilingual-uncased-sentiment` (5-d softmax probabilities).
 
-### Generated files
-| Split | Items | Reviews | Embeddings | Metadata |
-|---|---|---|---|---|
+### Generated Files
+
+| Split | Items | Reviews | Embeddings (`float16`) | Metadata |
+| :--- | :--- | :--- | :--- | :--- |
 | Train | `trainItems.jsonl` | `trainReviews.jsonl` | `train_embeds.npy` | `train_meta.npz` |
 | Validation | `validationItems.jsonl` | `validationReviews.jsonl` | `validation_embeds.npy` | `validation_meta.npz` |
 | Test | `testItems.json` | `testReviews.jsonl` | `test_embeds.npy` | `test_meta.npz` |
 
-- `*Items`: one item per line, with `title`, `category`, `rating` (average rating, 1.0 to 5.0), `rating_number`, `parent_asin`.
-- `*Reviews.jsonl`: one review per line, with `title`, `text`, `category`, `parent_asin`.
-- `*_embeds.npy`: float16 array of shape `(n_items, 10, 773)`, zero-padded when an item has fewer than 10 reviews.
-- `*_meta.npz`: `asins`, `counts` (reviews per item), `targets` (average rating), `embed_dim`, `max_reviews`. Row `i` of the `.npy` belongs to `asins[i]`.
+- `trainItems.jsonl` / `validationItems.jsonl` / `testItems.json`: One JSON object per item (`title`, `category`, `rating`, `rating_number`, `parent_asin`).
+- `*Reviews.jsonl`: One JSON object per review (`title`, `text`, `category`, `parent_asin`).
+- `*_embeds.npy`: `float16` array of shape `(n_items, 10, 773)`, zero-padded for items with fewer than 10 reviews.
+- `*_meta.npz`: Contains `asins`, `counts` (valid reviews per item), `targets` (average product rating in `1.0–5.0`), `embed_dim` (`773`), and `max_reviews` (`10`), aligned row-for-row with `*_embeds.npy`.
 
-## Models
-Run each one from the repo root after steps 1 and 2.
+---
 
-| Model | Files | Run |
-|---|---|---|
-| MLP | `models/MLP/MLP.py` is the model, `models/MLP/runMLP.py` loads data, trains and tests | `python models/MLP/runMLP.py` |
-| CNN | `models/CNN/CNN.py` is the model, `models/CNN/trainCNN.py` loads data, trains and tests | `python models/CNN/trainCNN.py` |
-| LSTM | `models/LSTM/LSTM.py` is the model, `models/LSTM/runLSTM.py` loads data, trains and tests | `python models/LSTM/runLSTM.py` |
-| Transformer | `models/transformer/transformer.py` is the model, trains and tests | `python models/transformer/transformer.py` |
+## Training & Evaluation
 
+After running Steps 1 and 2, run any model from the **repository root**:
+
+| Model | Description | Command |
+| :--- | :--- | :--- |
+| **MLP** | Trains `MLP` with masked self-attention and evaluates MAE, Off-by-1, Macro-F1, and QWK. | `python models/MLP/runMLP.py` |
+| **CNN** | Trains 3 seeds (`0, 1, 2`) of `CNN.py` via Keras 3 (`KERAS_BACKEND=torch`) with memory-mapped `.npy` loading, `sqrt`-inverse class weights, and `QWKCallback`. | `python models/CNN/trainCNN.py` |
+| **LSTM** | Runs random hyperparameter search (`--trials`, default `12`) and multi-seed ensemble + cutoff calibration (`--seeds`, default `3`), saving `search_results.json` and `lstm_bge_sent.pth`. | `python models/LSTM/runLSTM.py --trials 20 --seeds 3` |
+| **Transformer** | Trains `ProductReviewTransformer` with memory-mapped `.npy` loading, top-3 checkpoint averaging, and cutoff optimization (edit `param_grid` in `transformer.py` for sweeps/ensembles). | `python models/transformer/transformer.py` |
+
+All models report **MAE**, **Off-by-1 Accuracy**, **Macro-F1**, and **Quadratic Weighted Kappa (QWK)** on the held-out test split.
+```
